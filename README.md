@@ -1,3 +1,10 @@
+## Fork 同步记录 · 2026-12-22
+
+- 同步前的 Fork 提交为 [`727a40f0d3b434e3ca88a0e15a2c4b222237edf9`](https://github.com/supabase/supabase/commit/727a40f0d3b434e3ca88a0e15a2c4b222237edf9)。
+- 当前基于正式发布版 v1.26.08，对应提交为 [`86854671e95be31e24fa0785cded0579fe692fcb`](https://github.com/supabase/supabase/commit/86854671e95be31e24fa0785cded0579fe692fcb)。
+
+----
+
 <p align="center">
 <img src="https://user-images.githubusercontent.com/8291514/213727234-cda046d6-28c6-491a-b284-b86c5cede25d.png#gh-light-mode-only">
 <img src="https://user-images.githubusercontent.com/8291514/213727225-56186826-bee8-43b5-9b15-86e839d89393.png#gh-dark-mode-only">
