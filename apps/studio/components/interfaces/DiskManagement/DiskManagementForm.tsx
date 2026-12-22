@@ -1,8 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { PermissionAction } from '@supabase/shared-types/out/constants'
 import { useParams } from 'common'
-import { AnimatePresence, motion } from 'framer-motion'
-import { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { CloudProvider } from 'shared-data'
 import { toast } from 'sonner'
@@ -35,7 +34,12 @@ import {
   RESTRICTED_COMPUTE_FOR_THROUGHPUT_ON_GP3,
 } from './ui/DiskManagement.constants'
 import { NoticeBar } from './ui/NoticeBar'
-import { PADDING_CLASSES } from '@/components/layouts/Scaffold'
+import {
+  useIsDiskConfigurationSupported,
+  useIsV3DiskModificationEnabled,
+} from '@/components/interfaces/DiskManagement/useIsDiskConfigurationSupported'
+import type { RecommendedComputeForReadReplicas } from '@/components/interfaces/Settings/Infrastructure/ReadReplicas/recommendCompute'
+import { useMainScrollContainer } from '@/components/layouts/MainScrollContainerContext'
 import { UpgradeToPro } from '@/components/ui/UpgradeToPro'
 import {
   useDiskAttributesQuery,
@@ -52,17 +56,32 @@ import { useProjectAddonsQuery } from '@/data/subscriptions/project-addons-query
 import { AddonVariantId } from '@/data/subscriptions/types'
 import { useResourceWarningsQuery } from '@/data/usage/resource-warnings-query'
 import { useCheckEntitlements } from '@/hooks/misc/useCheckEntitlements'
-import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
+import { FGA_PERMISSIONS, useAsyncCheckPermissionsV2 } from '@/hooks/misc/useCheckPermissionsV2'
+import { useProjectDiskLimits } from '@/hooks/misc/useProjectDiskLimits'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import {
   useIsAwsCloudProvider,
-  useIsAwsK8sCloudProvider,
   useIsAwsNimbusCloudProvider,
+  useIsHighAvailability,
   useSelectedProjectQuery,
 } from '@/hooks/misc/useSelectedProject'
 import { GB, PROJECT_STATUS } from '@/lib/constants'
 
-export function DiskManagementForm({ chartsClassName }: { chartsClassName?: string } = {}) {
+export function DiskManagementForm({
+  chartsClassName,
+  overviewExtra,
+  beforeScaling,
+  recommendedCompute,
+  onRecommendedComputeApplied,
+}: {
+  chartsClassName?: string
+  /** Rendered above usage charts in the overview block (for example topology). */
+  overviewExtra?: ReactNode
+  /** Rendered between overview and the Scaling section (for example read replicas). */
+  beforeScaling?: ReactNode
+  recommendedCompute?: RecommendedComputeForReadReplicas | null
+  onRecommendedComputeApplied?: () => void
+} = {}) {
   const { ref: projectRef } = useParams()
   const { data: project, isPending: isProjectPending } = useSelectedProjectQuery()
   const { data: org } = useSelectedOrganizationQuery()
@@ -72,6 +91,7 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
   const storageSettingsRef = useRef<HTMLDivElement>(null)
   const computeSettingsRef = useRef<HTMLDivElement>(null)
   const diskSizeSettingsRef = useRef<HTMLDivElement>(null)
+  const mainScrollContainer = useMainScrollContainer()
 
   const isSpendCapEnabled = org?.plan.id !== 'free' && !org?.usage_billing_enabled
 
@@ -82,15 +102,13 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
   )
   const isReadOnlyMode = projectResourceWarnings?.is_readonly_mode_enabled
   const isAws = useIsAwsCloudProvider()
-  const isAwsK8s = useIsAwsK8sCloudProvider()
   const isAwsNimbus = useIsAwsNimbusCloudProvider()
+  const isV3DiskModificationEnabled = useIsV3DiskModificationEnabled()
+  const isDiskConfigSupported = useIsDiskConfigurationSupported()
+  const isHighAvailability = useIsHighAvailability()
 
   const { can: canUpdateDiskConfiguration, isSuccess: isPermissionsLoaded } =
-    useAsyncCheckPermissions(PermissionAction.UPDATE, 'projects', {
-      resource: {
-        project_id: project?.id,
-      },
-    })
+    useAsyncCheckPermissionsV2(FGA_PERMISSIONS.PROJECT.INFRA_DISK_CONFIG_WRITE)
 
   const { hasAccess, isSuccess: isEntitlementsLoaded } = useCheckEntitlements(
     'instances.compute_update_available_sizes'
@@ -106,7 +124,7 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
     {
       refetchInterval,
       refetchOnWindowFocus: false,
-      enabled: project != null && isAws,
+      enabled: project != null && isDiskConfigSupported,
     }
   )
 
@@ -114,13 +132,13 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
   const { isWithinCooldownWindow, isSuccess: isCooldownSuccess } =
     useRemainingDurationForDiskAttributeUpdate({
       projectRef,
-      enabled: project != null && isAws,
+      enabled: project != null && isDiskConfigSupported,
     })
   const { data: diskUtil, isSuccess: isDiskUtilizationSuccess } = useDiskUtilizationQuery(
     {
       projectRef,
     },
-    { enabled: project != null && isAws }
+    { enabled: project != null && isDiskConfigSupported }
   )
 
   const { data: diskAutoscaleConfig, isSuccess: isDiskAutoscaleConfigSuccess } =
@@ -129,6 +147,7 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
   const computeSize = project?.infra_compute_size
     ? mapComputeSizeNameToAddonVariantId(project?.infra_compute_size)
     : undefined
+  const { limits: projectDiskLimits, isPerInstance } = useProjectDiskLimits()
 
   // @ts-ignore
   const { type, iops, throughput_mbps, size_gb } = data?.attributes ?? { size_gb: 0, iops: 0 }
@@ -149,7 +168,10 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
       CreateDiskStorageSchema({
         defaultTotalSize: defaultValues.totalSize,
         cloudProvider: project?.cloud_provider as CloudProvider,
+        isV3DiskModificationEnabled,
         isSpendCapEnabled,
+        currentComputeSize: computeSize,
+        currentInstanceLimits: isPerInstance ? projectDiskLimits : undefined,
       })
     ),
     defaultValues,
@@ -190,9 +212,10 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
   const usedPercentage = (usedSize / totalSize) * 100
 
   const disableIopsThroughputConfig =
-    modifiedComputeSize &&
-    !isSpendCapEnabled &&
-    RESTRICTED_COMPUTE_FOR_THROUGHPUT_ON_GP3.includes(modifiedComputeSize)
+    isHighAvailability ||
+    (modifiedComputeSize &&
+      !isSpendCapEnabled &&
+      RESTRICTED_COMPUTE_FOR_THROUGHPUT_ON_GP3.includes(modifiedComputeSize))
 
   const watchedTotalSize = useWatch({ control: form.control, name: 'totalSize' }) ?? 0
   const watchedStorageType = useWatch({ control: form.control, name: 'storageType' })
@@ -201,29 +224,31 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
     DISK_LIMITS[DiskType.GP3].minIops
   )
   // Suggested target when prompting a resize, sits above the floor so users
-  // aren't pinned at the minimum between disk-config modifications.
+  // aren't pinned at the minimum during the 4-hour disk-config cooldown.
   const suggestedDiskSizeForCustomIops = PLAN_DETAILS.pro.includedDiskGB.gp3
   const isDiskTooSmallForCustomIops =
     watchedStorageType === 'gp3' && watchedTotalSize < minDiskSizeForCustomIops
-
-  const isBranch = project?.parent_project_ref !== undefined
 
   const disableDiskSizeInput =
     isRequestingChanges ||
     isPlanUpgradeRequired ||
     isWithinCooldownWindow ||
+    isHighAvailability ||
     !canUpdateDiskConfiguration ||
-    !isAws
+    !isDiskConfigSupported
 
-  const disableDiskInputs = disableDiskSizeInput || isSpendCapEnabled
+  const disableDiskInputs = disableDiskSizeInput || isSpendCapEnabled || isHighAvailability
 
-  const disableComputeInputs = isPlanUpgradeRequired
+  const noPermissions = !canUpdateDiskConfiguration
+  // Compute resizing is not supported for High Availability projects during Alpha
+  const disableComputeInputs = isPlanUpgradeRequired || isHighAvailability || noPermissions
   const isDirty = !!Object.keys(form.formState.dirtyFields).length
   const isProjectResizing = project?.status === PROJECT_STATUS.RESIZING
   const isProjectRequestingDiskChanges = isRequestingChanges && !isProjectResizing
-  const noPermissions = isPermissionsLoaded && !canUpdateDiskConfiguration
+  const showPermissionsNotice =
+    isEntitlementsLoaded && !isPlanUpgradeRequired && isPermissionsLoaded && noPermissions
 
-  const isDiskNoticeVisible = !isProjectPending && !(isAws || isAwsNimbus)
+  const isDiskNoticeVisible = !isProjectPending && !(isDiskConfigSupported || isAwsNimbus)
 
   const { mutateAsync: updateDiskConfiguration, isPending: isUpdatingDisk } =
     useUpdateDiskAttributesMutation({
@@ -249,15 +274,15 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
   const isUpdatingConfig = isUpdatingDisk || isUpdatingCompute || isUpdatingDiskAutoscaleConfig
 
   const onSubmit = async (data: DiskStorageSchemaType) => {
+    if (noPermissions) return
+
     let payload = data
     let willUpdateDiskConfiguration = false
     setMessageState(null)
 
-    // [Joshen] Skip disk configuration related stuff for AWS Nimbus
     try {
       if (
-        !isAwsK8s &&
-        !isAwsNimbus &&
+        isDiskConfigSupported &&
         (payload.storageType !== form.formState.defaultValues?.storageType ||
           payload.provisionedIOPS !== form.formState.defaultValues?.provisionedIOPS ||
           payload.throughput !== form.formState.defaultValues?.throughput ||
@@ -275,8 +300,7 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
       }
 
       if (
-        !isAwsK8s &&
-        !isAwsNimbus &&
+        isAws &&
         (payload.growthPercent !== form.formState.defaultValues?.growthPercent ||
           payload.minIncrementGb !== form.formState.defaultValues?.minIncrementGb ||
           payload.maxSizeGb !== form.formState.defaultValues?.maxSizeGb)
@@ -289,7 +313,10 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
         })
       }
 
-      if (payload.computeSize !== form.formState.defaultValues?.computeSize) {
+      if (
+        !isHighAvailability &&
+        payload.computeSize !== form.formState.defaultValues?.computeSize
+      ) {
         await updateSubscriptionAddon({
           projectRef: projectRef,
           // cast variant to AddonVariantId to satisfy type
@@ -349,12 +376,58 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
   }, [modifiedComputeSize, form, isDialogOpen, project])
 
   useEffect(() => {
-    // Initialize field values properly when data has been loaded, preserving any user changes
-    if (isDiskAttributesSuccess || isSuccess) {
+    // Initialize field values properly when data has been loaded, preserving any user changes.
+    // Disk attribute queries never run for High Availability projects (non-AWS cloud provider),
+    // so the project loading is the initialization signal there.
+    if (isDiskAttributesSuccess || isSuccess || isHighAvailability) {
       form.reset(defaultValues, {})
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSuccess, isDiskAttributesSuccess])
+    // oxlint-disable-next-line react/exhaustive-deps
+  }, [isSuccess, isDiskAttributesSuccess, isHighAvailability])
+
+  // Apply the recommendation only after the sheet's close lifecycle has completed.
+  useEffect(() => {
+    // The compute add-on supplies the option. Keep the recommendation pending
+    // until disk attributes have initialised the form, so a later reset cannot
+    // overwrite it. Other infrastructure requests are unrelated to this handoff.
+    if (!recommendedCompute || !isAddonsSuccess || isHighAvailability) return
+
+    form.setValue('computeSize', recommendedCompute, {
+      shouldDirty: true,
+      shouldValidate: true,
+    })
+    void form.trigger(['provisionedIOPS', 'throughput'])
+    if (isDiskAttributesSuccess) onRecommendedComputeApplied?.()
+
+    const element = computeSettingsRef.current
+    if (!element) return
+
+    element
+      .querySelector<HTMLElement>(`[id="${recommendedCompute}"]`)
+      ?.focus({ preventScroll: true })
+
+    if (!mainScrollContainer) {
+      element.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+
+    const scrollMarginTop = Number.parseFloat(getComputedStyle(element).scrollMarginTop) || 0
+    const top =
+      mainScrollContainer.scrollTop +
+      element.getBoundingClientRect().top -
+      mainScrollContainer.getBoundingClientRect().top -
+      scrollMarginTop
+
+    mainScrollContainer.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  }, [
+    form,
+    isAddonsSuccess,
+    isDiskAttributesSuccess,
+    isHighAvailability,
+    mainScrollContainer,
+    onRecommendedComputeApplied,
+    recommendedCompute,
+  ])
 
   useEffect(() => {
     const fieldErrors = Object.keys(errors)
@@ -392,33 +465,12 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
         <PageContainer size="default" className="pb-16">
           <PageSection>
             <PageSectionContent>
-              <ComputeAndDiskUsageCharts className={chartsClassName} />
+              {overviewExtra}
+              <ComputeAndDiskUsageCharts className={cn(overviewExtra && 'mt-6', chartsClassName)} />
             </PageSectionContent>
           </PageSection>
 
-          {(isProjectResizing ||
-            isProjectRequestingDiskChanges ||
-            (isEntitlementsLoaded && !isPlanUpgradeRequired && noPermissions)) && (
-            <div className="relative flex flex-col gap-10">
-              <DiskMangementRestartRequiredSection
-                visible={isProjectResizing}
-                title="Your project will now automatically restart."
-                description="Your project will be unavailable for up to 2 mins."
-              />
-              <NoticeBar
-                type="default"
-                visible={isProjectRequestingDiskChanges}
-                title="Disk configuration changes have been requested"
-                description="The requested changes will be applied to your disk shortly"
-              />
-              <NoticeBar
-                type="default"
-                visible={isEntitlementsLoaded && !isPlanUpgradeRequired && noPermissions}
-                title="You do not have permission to update disk configuration"
-                description="Please contact your organization administrator to update your disk configuration"
-              />
-            </div>
-          )}
+          {beforeScaling}
 
           <PageSection>
             <PageSectionMeta>
@@ -426,6 +478,23 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
                 <PageSectionTitle>Scaling</PageSectionTitle>
               </PageSectionSummary>
             </PageSectionMeta>
+            <NoticeBar
+              type="default"
+              visible={showPermissionsNotice}
+              title="You need permission to change compute and disk settings"
+              description="Ask an organization administrator to make these changes."
+            />
+            <DiskMangementRestartRequiredSection
+              visible={isProjectResizing}
+              title="Your project will now automatically restart."
+              description="Your project will be unavailable for up to 2 mins."
+            />
+            <NoticeBar
+              type="default"
+              visible={isProjectRequestingDiskChanges}
+              title="Disk configuration changes have been requested"
+              description="The requested changes will be applied to your disk shortly"
+            />
             {isEntitlementsLoaded && isPlanUpgradeRequired && (
               <UpgradeToPro
                 featureProposition="configure compute and disk"
@@ -449,9 +518,6 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
                 showBillingBadge={showDiskBillingBadge}
                 beforePrice={Number(diskSizePrice.oldPrice)}
                 afterPrice={Number(diskSizePrice.newPrice)}
-                isAws={isAws}
-                isAwsK8s={isAwsK8s}
-                isBranch={isBranch}
                 isNoticeVisible={isDiskNoticeVisible}
                 isReadOnlyMode={!!isReadOnlyMode}
                 usedPercentage={usedPercentage}
@@ -460,7 +526,7 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
                 disableDiskSizeInput={disableDiskSizeInput}
               />
 
-              {isAws && (
+              {isDiskConfigSupported && (
                 <AdvancedSection
                   form={form}
                   autoscaleSettingsRef={autoscaleSettingsRef}
@@ -470,6 +536,8 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
                   afterPrice={advancedAfterPrice}
                   disableIopsThroughputConfig={disableIopsThroughputConfig}
                   canUpdateDiskConfiguration={canUpdateDiskConfiguration}
+                  isAutoscaleSupported={isAws}
+                  disableAutoscaleInputs={noPermissions}
                   isDiskTooSmallForCustomIops={isDiskTooSmallForCustomIops}
                   disableDiskInputs={disableDiskInputs}
                   disableDiskSizeInput={disableDiskSizeInput}
@@ -489,24 +557,13 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
               transition={{ duration: 0.1, delay: 0.2 }}
               className="z-10 w-full left-0 right-0 sticky bottom-0 bg-surface-100 border-t h-16 items-center flex"
             >
-              <div
-                className={cn(
-                  'mx-auto w-full max-w-[1200px]',
-                  PADDING_CLASSES,
-                  'flex items-center justify-end gap-3'
-                )}
-              >
+              <PageContainer className="flex items-center justify-end gap-3">
                 <BillingChangeBadge
                   show={isDirty}
                   beforePrice={totalBeforePrice}
                   afterPrice={totalAfterPrice}
                 />
-                <Button
-                  variant="default"
-                  onClick={() => form.reset()}
-                  disabled={!isDirty}
-                  size="medium"
-                >
+                <Button onClick={() => form.reset()} disabled={!isDirty} size="medium">
                   Cancel
                 </Button>
                 <DiskManagementReviewAndSubmitDialog
@@ -519,7 +576,7 @@ export function DiskManagementForm({ chartsClassName }: { chartsClassName?: stri
                   setIsDialogOpen={setIsDialogOpen}
                   message={message}
                 />
-              </div>
+              </PageContainer>
             </motion.div>
           ) : null}
         </AnimatePresence>

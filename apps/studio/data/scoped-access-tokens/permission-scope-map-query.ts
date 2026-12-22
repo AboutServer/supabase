@@ -2,8 +2,9 @@ import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
 
 import { scopedAccessTokenKeys } from './keys'
+import { classifyResponseError } from '@/data/error-classification'
 import { BASE_PATH } from '@/lib/constants'
-import { ResponseError } from '@/types'
+import type { StudioError } from '@/lib/errors/studio-errors'
 
 /**
  * Cross-reference between OpenFGA permission scopes, Management API endpoints, and MCP tools.
@@ -82,26 +83,6 @@ const isSatisfied = (groups: ScopeGroupAlternatives, granted: Set<string>) =>
   groups.some((group) => group.every((scope) => granted.has(scope)))
 
 /**
- * Given the set of granted scope ids, returns the Management API endpoints the token can call.
- * An endpoint is enabled when ALL scopes of at least ONE of its alternative groups are granted,
- * matching the `x-fga-permissions` contract described on `ScopeGroupAlternatives`.
- */
-export const getEnabledEndpoints = ({
-  grantedScopes,
-  permissionScopeMap,
-}: {
-  grantedScopes: Iterable<string>
-  permissionScopeMap: PermissionScopeMap | undefined
-}): EnabledEndpoint[] => {
-  if (permissionScopeMap == null) return []
-
-  const granted = new Set(grantedScopes)
-  return Object.entries(permissionScopeMap.endpoints)
-    .filter(([, groups]) => isSatisfied(groups, granted))
-    .map(([raw]) => splitEndpoint(raw))
-}
-
-/**
  * Given the set of granted scope ids, returns the MCP tools the token can call: those with at least
  * one fully-granted scope group. Ungated tools — recorded as one empty group (`[[]]`), see
  * ScopeGroupAlternatives — are vacuously satisfied and so reported for every token. A tool with no
@@ -152,27 +133,6 @@ export const getEnabledEndpointsForCapability = ({
       )
     )
     .map(([raw]) => splitEndpoint(raw))
-}
-
-/**
- * Informational lookup for the per-permission risk tooltip: the MCP tools associated with any of
- * the given scopes. Unlike getEnabledMcpTools this is not conjunctive — it surfaces every tool that
- * lists one of these scopes, so users can see what a capability relates to before granting it.
- */
-export const getMcpToolsForScopes = ({
-  scopeIds,
-  permissionScopeMap,
-}: {
-  scopeIds: Iterable<string>
-  permissionScopeMap: PermissionScopeMap | undefined
-}): string[] => {
-  if (permissionScopeMap == null) return []
-
-  const tools = new Set<string>()
-  for (const id of scopeIds) {
-    permissionScopeMap.scopes[id]?.mcp_tools.forEach((tool) => tools.add(tool))
-  }
-  return Array.from(tools)
 }
 
 /**
@@ -249,19 +209,18 @@ export async function getGetScopedTokenPermissionsForScope(signal?: AbortSignal)
       if (Number.isFinite(parsed) && parsed > 0) retryAfter = parsed
     }
 
-    throw new ResponseError(
-      `Failed to fetch scoped access token permissions: ${response.statusText}`,
-      response.status,
-      undefined,
-      retryAfter
-    )
+    throw classifyResponseError({
+      message: `Failed to fetch scoped access token permissions: ${response.statusText}`,
+      code: response.status,
+      retryAfter,
+    })
   }
 
   const payload: unknown = await response.json()
   return normalizePermissionScopeMap(payload)
 }
 
-export type ScopedAccessTokenPermissionsForScopeError = ResponseError
+export type ScopedAccessTokenPermissionsForScopeError = StudioError
 
 export const useGetEnabledEndpointsForCapability = () => {
   return useQuery<PermissionScopeMap, ScopedAccessTokenPermissionsForScopeError>({

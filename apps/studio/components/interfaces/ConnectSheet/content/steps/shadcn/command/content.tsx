@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { CodeBlock } from 'ui-patterns/CodeBlock'
 
 import type { StepContentProps } from '@/components/interfaces/ConnectSheet/Connect.types'
+import { useTrackConnectCopy } from '@/components/interfaces/ConnectSheet/useTrackConnectCopy'
 import { InlineLink } from '@/components/ui/InlineLink'
 
 function getShadcnCommand(state: StepContentProps['state']): string | null {
@@ -17,6 +18,7 @@ function getShadcnCommand(state: StepContentProps['state']): string | null {
 }
 
 function ShadcnCommandContent({ state }: StepContentProps) {
+  const trackCopy = useTrackConnectCopy(state)
   const command = useMemo(() => getShadcnCommand(state), [state])
 
   if (!command) return null
@@ -29,12 +31,13 @@ function ShadcnCommandContent({ state }: StepContentProps) {
         value={command}
         hideLineNumbers
         language="bash"
+        onCopyCallback={() => trackCopy('Install command')}
       >
         {command}
       </CodeBlock>
       <p className="text-sm text-foreground-lighter">
         Add UI components for auth, realtime, storage, and more at{' '}
-        <InlineLink href="https://supabase.com/ui">supabase.com/ui</InlineLink>.
+        <InlineLink href="https://supabase.com/library">supabase.com/library</InlineLink>.
       </p>
     </div>
   )

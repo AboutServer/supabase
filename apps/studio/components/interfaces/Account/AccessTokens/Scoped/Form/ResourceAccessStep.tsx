@@ -24,15 +24,23 @@ import {
 } from 'ui-patterns/multi-select'
 
 import type { ResourceAccessMode } from '../../AccessToken.permissions'
-import { useOrgAndProjectData } from '../../hooks/useOrgAndProjectData'
+import { getIsProjectScopedOnly } from '../../AccessToken.roles'
 import type { TokenFormValues } from './NewScopedTokenForm.utils'
 import { InlineLinkClassName } from '@/components/ui/InlineLink'
-import { ProjectInfoInfinite } from '@/data/projects/projects-infinite-query'
-import { Organization } from '@/types'
+import { useOrganizationsQuery, type Organization } from '@/data/organizations/organizations-query'
+import { usePermissionsQueryV2 } from '@/data/permissions/permissions-query-v2'
+import {
+  OrgProject,
+  OrgProjectsResponse,
+  useOrgProjectsInfiniteQuery,
+} from '@/data/projects/org-projects-infinite-query'
 
 interface ResourceAccessStepProps {
   control: Control<TokenFormValues>
   setValue: UseFormSetValue<TokenFormValues>
+
+  /** Switches the form between the Project and Organization resource scopes. */
+  onResourceAccessChange: (mode: Exclude<ResourceAccessMode, 'account'>) => void
 
   /** Switches the form into legacy (account-wide) token mode. */
   onSelectLegacyToken: () => void
@@ -60,9 +68,25 @@ const CARD_OPTIONS: {
 export const ResourceAccessStep = ({
   control,
   setValue,
+  onResourceAccessChange,
   onSelectLegacyToken,
 }: ResourceAccessStepProps) => {
-  const { organizations, projects } = useOrgAndProjectData()
+  const { data: organizations = [] } = useOrganizationsQuery()
+
+  const resourceAccess = useWatch({ control, name: 'resourceAccess' })
+  const organizationSlugs = useWatch({ control, name: 'organizationSlugs', defaultValue: [] })
+  const selectedOrgSlug = organizationSlugs[0]
+
+  const {
+    data: projectsData,
+    hasNextPage,
+    fetchNextPage,
+  } = useOrgProjectsInfiniteQuery({ slug: selectedOrgSlug })
+
+  const projectsForOrg = useMemo(
+    () => projectsData?.pages.flatMap((page) => page.projects) ?? [],
+    [projectsData]
+  )
   const organizationsBySlug = useMemo(
     () =>
       organizations.reduce(
@@ -76,23 +100,29 @@ export const ResourceAccessStep = ({
   )
   const projectsByRef = useMemo(
     () =>
-      projects.reduce(
+      projectsForOrg.reduce(
         (acc, project) => {
           acc[project.ref] = project
           return acc
         },
-        {} as Record<string, ProjectInfoInfinite>
+        {} as Record<string, OrgProject>
       ),
-    [projects]
+    [projectsForOrg]
   )
 
-  const resourceAccess = useWatch({ control, name: 'resourceAccess' })
-  const organizationSlugs = useWatch({ control, name: 'organizationSlugs', defaultValue: [] })
-
-  const projectsForOrg = useMemo(
-    () => projects.filter((project) => organizationSlugs.includes(project.organization_slug)),
-    [projects, organizationSlugs]
-  )
+  // Users invited to specific projects (rather than the whole org) can't select that org for an
+  // org-wide token. Skipped while permissions are still loading so nothing gets disabled by
+  // mistake. The project list itself needs no permission filter — the org projects endpoint is
+  // already scoped server-side to what the user can access.
+  const { data: permissions } = usePermissionsQueryV2()
+  const projectScopedOrgSlugs = useMemo(() => {
+    if (permissions === undefined) return new Set<string>()
+    return new Set(
+      organizations
+        .map((org) => org.slug)
+        .filter((slug) => getIsProjectScopedOnly(permissions, slug))
+    )
+  }, [permissions, organizations])
 
   return (
     <section className="space-y-4 px-5 sm:px-6 py-6">
@@ -105,12 +135,12 @@ export const ResourceAccessStep = ({
             label="Resource access"
             description={
               <p className="text-foreground-lighter text-sm">
-                Need a token with full access to your account or one for the Supabase MCP server?{' '}
+                Need a token with full access to your account?{' '}
                 <button
                   type="button"
+                  tabIndex={0}
                   className={InlineLinkClassName}
                   onClick={onSelectLegacyToken}
-                  tabIndex={0}
                 >
                   Create legacy token
                 </button>
@@ -123,8 +153,7 @@ export const ResourceAccessStep = ({
                 value={resourceAccess}
                 onValueChange={(value) => {
                   field.onChange(value)
-                  // Reset dependent selections when switching modes.
-                  setValue('projectRefs', [])
+                  onResourceAccessChange(value as Exclude<ResourceAccessMode, 'account'>)
                 }}
               >
                 {CARD_OPTIONS.map((option) => (
@@ -198,7 +227,7 @@ export const ResourceAccessStep = ({
                 <MultiSelector
                   onValuesChange={field.onChange}
                   values={field.value}
-                  disabled={!organizationSlugs}
+                  disabled={organizationSlugs.length === 0}
                   className="w-full"
                 >
                   <MultiSelectorTrigger
@@ -218,13 +247,11 @@ export const ResourceAccessStep = ({
                   />
                   <MultiSelectorContent>
                     <MultiSelectorInput placeholder="Search projects" showResetIcon />
-                    <MultiSelectorList>
-                      {projectsForOrg.map((project) => (
-                        <MultiSelectorItem key={project.ref} value={project.ref}>
-                          {project.name}
-                        </MultiSelectorItem>
-                      ))}
-                    </MultiSelectorList>
+                    <ProjectMultiSelectList
+                      projects={projectsForOrg}
+                      hasNextPage={hasNextPage}
+                      fetchNextPage={fetchNextPage}
+                    />
                   </MultiSelectorContent>
                 </MultiSelector>
               </FormItemLayout>
@@ -248,7 +275,7 @@ export const ResourceAccessStep = ({
                   mode="combobox"
                   label="Select organizations"
                   badgeLimit="wrap"
-                  showIcon={false}
+                  showIcon={true}
                   deletableBadge
                   className="w-full"
                   ref={field.ref}
@@ -257,11 +284,26 @@ export const ResourceAccessStep = ({
                 <MultiSelectorContent>
                   <MultiSelectorInput placeholder="Search organizations" showResetIcon />
                   <MultiSelectorList>
-                    {organizations.map((organization) => (
-                      <MultiSelectorItem key={organization.slug} value={organization.slug}>
-                        {organization.name}
-                      </MultiSelectorItem>
-                    ))}
+                    {organizations.map((organization) => {
+                      const isProjectScopedOnly = projectScopedOrgSlugs.has(organization.slug)
+                      return (
+                        <MultiSelectorItem
+                          key={organization.slug}
+                          value={organization.slug}
+                          disabled={isProjectScopedOnly}
+                        >
+                          <span className="flex flex-col gap-0.5">
+                            <span>{organization.name}</span>
+                            {isProjectScopedOnly && (
+                              <span className="text-foreground-lighter">
+                                Your access is limited to specific projects. Create a project-scoped
+                                token instead.
+                              </span>
+                            )}
+                          </span>
+                        </MultiSelectorItem>
+                      )
+                    })}
                   </MultiSelectorList>
                 </MultiSelectorContent>
               </MultiSelector>
@@ -270,5 +312,34 @@ export const ResourceAccessStep = ({
         />
       )}
     </section>
+  )
+}
+
+const ProjectMultiSelectList = ({
+  projects,
+  hasNextPage,
+  fetchNextPage,
+}: {
+  projects: OrgProjectsResponse['projects']
+  hasNextPage: boolean
+  fetchNextPage: () => void
+}) => {
+  const handleScroll = (event: React.UIEvent) => {
+    const element = event.currentTarget as HTMLElement
+    const offset = 50 // Offset by approximately 1 item to start fetching next page before hitting the bottom
+    const isAtBottom = element.scrollTop + element.clientHeight >= element.scrollHeight - offset
+    if (hasNextPage && isAtBottom) {
+      fetchNextPage()
+    }
+  }
+
+  return (
+    <MultiSelectorList onScroll={handleScroll}>
+      {projects.map((project) => (
+        <MultiSelectorItem key={project.ref} value={project.ref} keywords={[project.name]}>
+          {project.name}
+        </MultiSelectorItem>
+      ))}
+    </MultiSelectorList>
   )
 }

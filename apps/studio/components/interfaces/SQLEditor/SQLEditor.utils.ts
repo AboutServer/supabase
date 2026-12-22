@@ -1,11 +1,5 @@
-import {
-  literal,
-  safeSql,
-  untrustedSql,
-  type SafeSqlFragment,
-  type UntrustedSqlFragment,
-} from '@supabase/pg-meta'
-import { TABLE_EVENT_ACTIONS } from 'common/telemetry-constants'
+import { untrustedSql, type SafeSqlFragment, type UntrustedSqlFragment } from '@supabase/pg-meta'
+import { TABLE_EVENT_ACTIONS, type SqlEditorQueryCompletedEvent } from 'common/telemetry-constants'
 
 import { isLogsSource, sqlSourceToFenceLanguage, type SqlSnippetSource } from './querySource'
 import {
@@ -26,7 +20,9 @@ import type { SnippetWithContent } from '@/data/content/sql-folders-query'
 import type { DatabaseEventTrigger } from '@/data/database-event-triggers/database-event-triggers-query'
 import { untrustedLogSql, type UntrustedLogSqlFragment } from '@/data/logs/safe-analytics-sql'
 import type { Database } from '@/data/read-replicas/replicas-query'
+import { applyAutoLimit, findSqlErrorLineMarker } from '@/data/sql/utils'
 import { generateUuid } from '@/lib/api/snippets.browser'
+import { isStudioError, type StudioErrorTag } from '@/lib/errors/studio-errors'
 import { removeCommentsFromSql } from '@/lib/helpers'
 import { wrapWithRoleImpersonation } from '@/lib/role-impersonation'
 import { sqlEventParser } from '@/lib/sql-event-parser'
@@ -258,7 +254,7 @@ export function hasBlockingIssues(issues: PotentialIssues, force: boolean): bool
  * flows so the lookup isn't duplicated.
  */
 export function resolveConnectionString(
-  databases: Database[] | undefined,
+  databases: readonly Database[] | undefined,
   selectedDatabaseId: string | undefined
 ): string | undefined {
   return (
@@ -268,10 +264,9 @@ export function resolveConnectionString(
 
 /**
  * Whether a query run should lazily kick off AI title generation for the
- * snippet: only when the org has AI enabled (not disabled/HIPAA — which would
- * silently forward the query to the AI provider without consent), the
- * snippet still has its placeholder name, and we're running on the hosted
- * platform.
+ * snippet: only when the org has AI enabled (a disabled org would silently
+ * forward the query to the AI provider without consent), the snippet still
+ * has its placeholder name, and we're running on the hosted platform.
  */
 export function shouldAutoGenerateTitle({
   aiOptInLevel,
@@ -312,6 +307,7 @@ export function buildExecuteParams({
     projectRef,
     connectionString,
     sql: wrapWithRoleImpersonation(formattedSql, impersonatedRoleState),
+    sqlOrigin: 'user' as const,
     autoLimit: appendAutoLimit ? limit : undefined,
     isRoleImpersonationEnabled: isRoleImpersonationEnabled(impersonatedRoleState.role),
     isStatementTimeoutDisabled: true as const,
@@ -333,7 +329,9 @@ export function deriveSnippetIdentity({
 }): { id: string; isLoading: boolean } {
   const id = !urlId || urlId === 'new' ? generatedId : urlId
 
-  const snippetIsLoading = !(id in snippets && snippets[id].snippet.content !== undefined)
+  // `snippets` is typed as always present, but has been seen arriving `undefined` at runtime, and
+  // an entry can be missing its `snippet`. Either case means the content isn't there yet.
+  const snippetIsLoading = snippets?.[id]?.snippet?.content === undefined
   const isLoading = urlId === 'new' ? false : snippetIsLoading
 
   return { id, isLoading }
@@ -385,66 +383,6 @@ export const compareAsNewSnippet = (sqlDiff: ContentDiff) => {
 }
 
 /**
- * Removes trailing `;` characters from a safe SQL fragment. Only ever removes
- * existing terminators — never adds text — so the result is exactly as safe
- * as the input; the brand carries over intentionally. This is the one place
- * in the file allowed to reassert `SafeSqlFragment` on a derived string —
- * every other function composes new fragments through `safeSql`/`literal`.
- */
-export function trimTrailingSemicolons(sql: SafeSqlFragment): SafeSqlFragment {
-  return sql.replace(/;+\s*$/, '') as SafeSqlFragment
-}
-
-// [Joshen] Just FYI as well the checks here on whether to append limit is quite restricted
-// This is to prevent dashboard from accidentally appending limit to the end of a query
-// thats not supposed to have any, since there's too many cases to cover.
-// We can however look into making this logic better in the future
-// i.e It's harder to append the limit param, than just leaving the query as it is
-// Otherwise we'd need a full on parser to do this properly
-//
-// Only accepts `SafeSqlFragment`: this decides whether to build (and builds)
-// a new SQL fragment that gets executed, so every caller — including ones
-// that only want the `appendAutoLimit` flag for a display hint — must already
-// hold safe SQL. Composes the ` limit N;` suffix through `safeSql`/`literal`
-// rather than gluing raw template-literal text onto the fragment and casting
-// the result, so the only new content this function ever stamps safe is an
-// internally-generated integer literal, never arbitrary concatenated text.
-export function applyAutoLimit(
-  sql: SafeSqlFragment,
-  limit: number = 0
-): { sql: SafeSqlFragment; appendAutoLimit: boolean } {
-  // Remove lines and whitespaces to use for checking
-  const cleanedSql = sql.trim().replaceAll('\n', ' ').replaceAll(/\s+/g, ' ')
-
-  // Check how many queries
-  const regMatch = cleanedSql.matchAll(/[a-zA-Z]*[0-9]*[;]+/g)
-  const queries = new Array(...regMatch)
-  const indexSemiColon = cleanedSql.lastIndexOf(';')
-  const hasComments = cleanedSql.includes('--')
-  const hasMultipleQueries =
-    queries.length > 1 || (indexSemiColon > 0 && indexSemiColon !== cleanedSql.length - 1)
-
-  // Check if need to auto limit rows
-  const appendAutoLimit =
-    limit > 0 &&
-    !hasComments &&
-    !hasMultipleQueries &&
-    cleanedSql.toLowerCase().startsWith('select') &&
-    !cleanedSql.toLowerCase().match(/fetch\s+first/i) &&
-    !cleanedSql.match(/limit$/i) &&
-    !cleanedSql.match(/limit;$/i) &&
-    !cleanedSql.match(/limit [0-9]* offset [0-9]*\s*[;]?$/i) &&
-    !cleanedSql.match(/limit [0-9]*\s*[;]?$/i)
-
-  if (!appendAutoLimit) return { sql, appendAutoLimit: false }
-
-  const core = cleanedSql.endsWith(';') ? trimTrailingSemicolons(sql) : sql
-  const suffixed = safeSql`${core} limit ${literal(limit)};`
-
-  return { sql: suffixed, appendAutoLimit: true }
-}
-
-/**
  * Resolves the SQL to act on from the editor: the current selection if there is
  * one, otherwise the full editor contents, falling back to the snippet's stored
  * SQL. Mirrors the logic that used to be duplicated inline across the run,
@@ -465,17 +403,22 @@ export function getEditorSql(
 }
 
 /**
- * Parses a Postgres `formattedError` (e.g. `... LINE 3: ...`) into the 1-based
- * editor line to highlight, offset by the selection's start line. Returns `NaN`
- * when the error carries no parseable `LINE` marker; callers guard on that.
+ * Parses the `LINE n:` marker Postgres adds to a syntax error into the 1-based
+ * editor line to highlight. Postgres reports `LINE` relative to the SQL it was
+ * sent (line 1 is the first line of that SQL), so `startLineNumber` is the
+ * 1-based editor line where that SQL begins: the selection's start line, or 1
+ * when the whole editor was run. Reads `formattedError` first and falls back to
+ * `message`, because some environments only return the latter. Returns `NaN`
+ * when neither carries a `LINE` marker; callers guard on that.
  */
 export function computeErrorHighlightLine(
-  error: { formattedError?: string },
+  error: { formattedError?: string; message?: string },
   startLineNumber: number
 ): number {
-  const formattedError = error.formattedError ?? ''
-  const lineError = formattedError.slice(formattedError.indexOf('LINE'))
-  return startLineNumber + Number(lineError.slice(0, lineError.indexOf(':')).split(' ')[1])
+  const marker =
+    findSqlErrorLineMarker(error.formattedError ?? '') ??
+    findSqlErrorLineMarker(error.message ?? '')
+  return marker ? startLineNumber - 1 + marker.line : NaN
 }
 
 /**
@@ -679,4 +622,61 @@ export function resolveDiffKeyAction(
     default:
       return { type: 'none' }
   }
+}
+
+type QueryCompletedProperties = SqlEditorQueryCompletedEvent['properties']
+type QueryErrorType = NonNullable<QueryCompletedProperties['errorType']>
+
+/**
+ * Describes a result's size for telemetry against the SQL editor's row limit, so the event never
+ * carries the exact row count. `autoLimit` is the limit the editor added to the query, if any.
+ */
+export function getResultSize(
+  rowCount: number,
+  autoLimit?: number
+): NonNullable<QueryCompletedProperties['resultSize']> {
+  if (rowCount <= 0) return 'zero'
+  if (autoLimit !== undefined && rowCount >= autoLimit) return 'aboveRowLimit'
+  return 'inRowLimit'
+}
+
+// A Record so a new error tag fails typecheck until it gets a category here.
+const QUERY_ERROR_TYPES: Record<StudioErrorTag, QueryErrorType> = {
+  UserSqlError: 'sql_error',
+  StudioSqlError: 'sql_error',
+  DbConnectionTimeout: 'connection_timeout',
+  SupavisorSessionPool: 'session_pool_limit',
+  NetworkUnreachable: 'network_unreachable',
+  RequestAborted: 'request_aborted',
+  PlatformError: 'platform_error',
+  UnclassifiedApiError: 'api_error',
+  MalformedResponse: 'malformed_response',
+  UnexpectedError: 'unexpected',
+}
+
+const SQLSTATE = /^[0-9A-Z]{5}$/
+
+/**
+ * Describes a failed SQL editor query for telemetry by its category and Postgres SQLSTATE, never by
+ * its message, which can quote the user's SQL and data.
+ */
+export function getQueryErrorTelemetry(
+  error: unknown
+): Pick<QueryCompletedProperties, 'errorType' | 'sqlState'> {
+  if (!isStudioError(error)) return { errorType: 'unexpected' }
+
+  const errorType = QUERY_ERROR_TYPES[error._tag]
+  const { sqlState } = error
+  return errorType === 'sql_error' && sqlState !== undefined && SQLSTATE.test(sqlState)
+    ? { errorType, sqlState }
+    : { errorType }
+}
+
+/**
+ * Tells how the user ran a Monaco editor action registered with `editor.addAction`.
+ * Monaco's context menu passes the model URI to the action's `run` callback, while a
+ * keybinding (or the command palette) passes no arguments.
+ */
+export function getEditorActionTrigger(args: readonly unknown[]): 'context_menu' | 'shortcut' {
+  return args[0] === undefined ? 'shortcut' : 'context_menu'
 }

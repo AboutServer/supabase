@@ -100,6 +100,13 @@ list_output=$(s3 s3api list-buckets --output json)
 list_ok=$(echo "$list_output" | jq_r 'if .Buckets then "true" else "false" end')
 check "ListBuckets returns valid response" "true" "$list_ok"
 
+# Some S3 clients (e.g. Cyberduck) reject S3 responses that aren't XML, and the
+# aws cli doesn't check, so read the Content-Type with a signed curl request.
+list_result=$(curl -s --max-time 30 -o /dev/null -w '%{http_code} %{content_type}' \
+    --aws-sigv4 "aws:amz:$REGION:s3" --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
+    -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' "$S3_ENDPOINT/" | cut -d';' -f1) || true
+check "ListBuckets with curl succeeds and returns XML" "200 application/xml" "$list_result"
+
 # ---------------------------------------------
 # 2. S3 CreateBucket
 # ---------------------------------------------
@@ -247,11 +254,7 @@ rm -f "$range_download"
 # ---------------------------------------------
 # 11. Presigned URLs
 # ---------------------------------------------
-# Storage supports S3 presigned URLs (query-parameter auth), but Kong's
-# request-transformer adds an empty Authorization header when the Lua
-# expression evaluates to nil. Storage sees typeof "" === "string" and
-# enters parseAuthorizationHeader instead of parseQuerySignature.
-# This test will pass once the Kong config is fixed.
+# Storage supports S3 presigned URLs (query-parameter auth).
 
 echo ""
 echo "--- Presigned URLs ---"

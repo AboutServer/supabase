@@ -7,11 +7,7 @@ import type { UntrustedLogSqlFragment } from '@/data/logs/safe-analytics-sql'
 export namespace Notebooks {
   export type Content = NotebookSchema.NotebookContent
   export type Cell = NotebookSchema.Cell
-  export type MarkdownCell = NotebookSchema.MarkdownCell
-  export type DatabaseCell = NotebookSchema.DatabaseCell
-  export type LogCell = NotebookSchema.LogCell
   export type TimeRange = NotebookSchema.TimeRange
-  export type ChartConfig = NotebookSchema.ChartConfig
 }
 
 export interface UserContent<
@@ -31,10 +27,6 @@ export interface UserContent<
   updated_at?: string // '2021-08-26T08:24:52.040695+00:00'
   updated_by?: Owner
   favorite?: boolean
-}
-
-export interface UserContentMap {
-  [key: string]: UserContent
 }
 
 export namespace SqlSnippets {

@@ -5,7 +5,7 @@
 // other fragments that originate from URL parameters, UI inputs, or LLM output
 // can be spliced into SQL that is executed on behalf of the project. The pattern
 // here mirrors the pg-meta safe-SQL model described in
-// .claude/skills/safe-sql-execution/SKILL.md: every value that flows from an
+// .agents/skills/safe-sql-execution/SKILL.md: every value that flows from an
 // external source must pass through a sanitization helper before being
 // interpolated, and the wire boundary (`executeAnalyticsSql`) refuses plain
 // strings at compile time.
@@ -42,7 +42,7 @@
  * Values of this type are either:
  * - Static strings in source code (no interpolation) via the `safeSql`
  *   template tag with no interpolations
- * - Outputs of `analyticsLiteral`, `quotedIdent`, or `keyword`
+ * - Outputs of `analyticsLiteral` or `quotedIdent`
  * - Compositions via the `safeSql` template tag (which only accepts
  *   `SafeLogSqlFragment` interpolations)
  * - Compositions via `joinSqlFragments`
@@ -158,25 +158,6 @@ export function analyticsLiteral(value: string | number | boolean): SafeLogSqlFr
 }
 
 const SAFE_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
-
-/**
- * Validates `value` against an allow-list of pre-branded fragments and returns
- * the matching fragment. Use for SQL operators or keywords where the permitted
- * set is known at compile time (e.g. `keyword(op, [safeSql`AND`, safeSql`OR`])`).
- * Matching is case-insensitive (SQL keywords are case-insensitive by convention);
- * the returned value is always the allow-listed fragment, never the raw input.
- * Throws if `value` does not match any fragment in `allowed`.
- */
-export function keyword(value: string, allowed: readonly SafeLogSqlFragment[]): SafeLogSqlFragment {
-  const lower = value.toLowerCase()
-  const match = allowed.find((frag) => frag.toLowerCase() === lower)
-  if (match === undefined) {
-    throw new Error(
-      `keyword: "${value}" is not in the allowed list [${allowed.map((s) => `"${s}"`).join(', ')}]`
-    )
-  }
-  return match
-}
 
 /**
  * Backtick-quotes each segment of a dotted identifier path, validating each against

@@ -72,8 +72,7 @@ export function createInMemoryEditor(initialValue: string = ''): InMemoryEditor 
     revealLineInCenter: (line) => {
       revealedLine = line
     },
-    highlightErrorLine: (error, hasSelection) => {
-      const startLineNumber = hasSelection ? (selectionStartLine ?? 0) : 0
+    highlightErrorLine: (error, startLineNumber) => {
       const line = computeErrorHighlightLine(error, startLineNumber)
       if (Number.isNaN(line)) return
       highlightedLine = line
@@ -227,6 +226,7 @@ export function setupSqlEditorMocks({
         organization_missing_address: false,
         organization_missing_tax_id: false,
         organization_requires_mfa: false,
+        requires_indirect_tax_declaration: false,
         plan: { id: 'free', name: 'Free' },
         restriction_data: null,
         restriction_status: null,
@@ -242,7 +242,6 @@ export function setupSqlEditorMocks({
     path: '/platform/organizations/:slug/billing/subscription',
     response: {
       addons: [],
-      billing_cycle_anchor: 1700000000,
       billing_via_partner: false,
       current_period_end: 1700000000,
       current_period_start: 1700000000,
@@ -250,7 +249,6 @@ export function setupSqlEditorMocks({
       payment_method_type: 'card',
       plan: { id: 'free', name: 'Free' },
       project_addons: [],
-      scheduled_plan_change: null,
       usage_billing_enabled: false,
     },
   })
@@ -282,6 +280,7 @@ export function setupSqlEditorMocks({
       {
         identifier: ref,
         connectionString,
+        connection_string_read_only: connectionString,
         cloud_provider: 'AWS',
         db_host: `db.${ref}.supabase.co`,
         db_name: 'postgres',
